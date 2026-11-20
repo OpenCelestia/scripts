@@ -1,0 +1,16 @@
+Celestia — scripts
+Copyright 2024-2026 Guangzhou Anyka Microelectronics Co., Ltd.
+
+This product includes software developed by
+Guangzhou Anyka Microelectronics Co., Ltd. and the Celestia project.
+
+Licensed under the Apache License, Version 2.0 (see the LICENSE file).
+
+--------------------------------------------------------------------------------
+Notice
+--------------------------------------------------------------------------------
+
+Build and deployment scripts must not contain real credentials. Wi-Fi SSIDs and
+pre-shared keys, internal host names/IP addresses, and cloud service secrets are
+to be provided via environment variables or local configuration, and must be
+replaced with placeholders before public redistribution.
