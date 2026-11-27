@@ -1,5 +1,3 @@
-<p align="right"><a href="README.en.md">English</a> | <b>中文</b></p>
-
 # Celestia · scripts
 
 Celestia 工程的构建脚本集。
@@ -9,7 +7,7 @@ Celestia 工程的构建脚本集。
 | 路径 | 说明 |
 |------|------|
 | `build.sh` | 分层编译入口（`-s/-t/-h/-f/-a/-k/-p/-c`、`--product-name`、`--copy-build-src` 等） |
-| `release_src.sh` | 按 `project/<product>/config.mk` 导出最小源码。`project/` 里的 C 级预编译件保留；`application/cloud` 的闭源库默认不导出。扫到 `enc:v1:` 密文时失败 |
+| `release_src.sh` | 按 `project/<product>/config.mk` 导出最小源码到 `out/<product>/release-src/`：仅当前 `project/<product>`（含 `system/<SoC>/<SDK>/` overlay）、按开关的 `application` 包（含 `packages/vega` 等）、不含其它产品与预编译 `.ko`；`build.sh --copy-build-src` 调用 |
 
 > rootfs 路径推导已内联进各层 Makefile（`application/` + `hardware/input/evdev/`），无独立 `.mk` 文件。
 

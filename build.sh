@@ -15,6 +15,8 @@ for _a in "$@"; do
     esac
 done
 PROJECT_DIR_NAME="$PRODUCT_NAME"
+# Only an explicit --product-name counts. A cached product is not enough for -d.
+EXPLICIT_PRODUCT="$PRODUCT_NAME"
 
 # Ensure cross toolchains are on PATH (ARM for Luna/AV100_V2, RISC-V for Nova/AV200).
 # Both live under /opt; append bin/ to PATH and lib/ to LD_LIBRARY_PATH (toolchain-bundled
@@ -76,25 +78,25 @@ if [ -z "${_want_help:-}" ]; then
             mkdir -p "$ROOT/out"
             echo "$PRODUCT_NAME" > "$PRODUCT_CACHE"
         elif [ ! -t 0 ]; then
-            echo "[build.sh] 未指定产品且非交互环境；请用 --product-name <name> 指定。" >&2
-            echo "[build.sh] 可选产品：$(ls -d "$ROOT"/project/*/ 2>/dev/null | sed 's#.*/project/##;s#/##' | grep -v '^$' | tr '\n' ' ')" >&2
+            echo "[build.sh] No product specified and environment is not interactive; use --product-name <name>." >&2
+            echo "[build.sh] Available products: $(ls -d "$ROOT"/project/*/ 2>/dev/null | sed 's#.*/project/##;s#/##' | grep -v '^$' | tr '\n' ' ')" >&2
             exit 1
         else
         mapfile -t _products < <(ls -d "$ROOT"/project/*/ 2>/dev/null | sed 's#.*/project/##;s#/##' | grep -v '^$')
         if [ "${#_products[@]}" -eq 0 ]; then
-            echo "[build.sh] 在 $ROOT/project/ 下未找到任何产品" >&2; exit 1
+            echo "[build.sh] No products found under $ROOT/project/" >&2; exit 1
         fi
-        echo "[build.sh] 未指定产品，请选择："
+        echo "[build.sh] No product specified, please select:"
         for i in "${!_products[@]}"; do
             echo "  $((i+1))) ${_products[$i]}"
         done
-        read -p "选择 [1-${#_products[@]}]: " _choice
+        read -p "Select [1-${#_products[@]}]: " _choice
         if ! [[ "$_choice" =~ ^[0-9]+$ ]] || [ "$_choice" -lt 1 ] || [ "$_choice" -gt "${#_products[@]}" ]; then
-            echo "[build.sh] 无效选择: $_choice" >&2; exit 1
+            echo "[build.sh] Invalid choice: $_choice" >&2; exit 1
         fi
         PRODUCT_NAME="${_products[$((_choice-1))]}"
         mkdir -p "$ROOT/out"
-        echo "$PRODUCT_NAME" > "$PRODUCT_CACHE"   # 选择后持久化到 out/，下次直接运行
+        echo "$PRODUCT_NAME" > "$PRODUCT_CACHE"   # Persisted to out/ after selection; reused on next run
         fi
     fi
 fi
@@ -520,6 +522,7 @@ LOG_LEVEL="INFO"
 BUILD_LEVEL="DEBUG"
 COPY_BUILD_SRC=false
 CLEAN=false
+DEVSTUDIO_FORCE=false
 
 show_build_help() {
     echo "Usage: $0 [options]"
@@ -542,6 +545,7 @@ show_build_help() {
     echo "  --copy-build-src             Copy source only, do not build"
     echo "  --release [path]             Copy install output to release dir (default: out/<product>/release)"
     echo "  -c, --clean                  Remove out/<product> entirely, or selected layer dirs under it"
+    echo "  -d, --devstudio              With --product-name, force rewrite AGENTS.md only (no build)"
     echo ""
     echo "If no layer option is given, a full build (all layers + package) is performed."
     echo "Default product when unset (non-interactive / preferred): anypi_nova"
@@ -549,10 +553,11 @@ show_build_help() {
     echo "  $0 --product-name anypi_nova -c          # rm -rf out/anypi_nova"
     echo "  $0 --product-name anypi_nova -c -f -a    # clean framework + application under out/"
     echo "  $0 -f -a --product-name anypi_nova_dev --jobs 8"
+    echo "  $0 -d --product-name anypi_nova       # force rewrite AGENTS.md only, no build"
 }
 
 # Parse command line arguments
-TEMP=$(getopt -o 'h,c,f,k,t,a,p,s' --long 'hardware,clean,framework,kernel,third-party,application,package,system-core,help,product-name:,product_name:,build-module:,jobs:,log-level:,build-level:,copy-build-src,release::' -- "$@")
+TEMP=$(getopt -o 'h,c,f,k,t,a,p,s,d' --long 'hardware,clean,framework,kernel,third-party,application,package,system-core,devstudio,help,product-name:,product_name:,build-module:,jobs:,log-level:,build-level:,copy-build-src,release::' -- "$@")
 GETOPT_RET=$?
 if [ $GETOPT_RET -ne 0 ] || [ -z "$TEMP" ]; then
     echo "Error: invalid or unknown command-line option(s)." >&2
@@ -600,6 +605,10 @@ while true; do
             ;;
         -p | --package)
             PACKAGE_FLAG="true"
+            shift
+            ;;
+        -d | --devstudio)
+            DEVSTUDIO_FORCE=true
             shift
             ;;
         --product-name|--product_name)
@@ -709,6 +718,50 @@ fi
 
 echo "[build.sh] product=${PRODUCT_NAME} out_root=${OUT_ROOT}"
 
+# First resolve writes devstudio.yaml and AGENTS.md.
+# Later builds rewrite AGENTS.md only when the product name changes.
+# -d with --product-name always rewrites AGENTS.md, then exits without building.
+sync_devstudio_agents() {
+    local tool_root="" py="python3" force_arg=""
+    if [ "${DEVSTUDIO_FORCE:-false}" = true ]; then
+        if [ -z "${EXPLICIT_PRODUCT:-}" ]; then
+            echo "[build.sh] -d also requires --product-name <product>" >&2
+            exit 1
+        fi
+        force_arg="--force"
+        echo "[build.sh] Force-rewriting AGENTS.md (product ${PRODUCT_NAME}), no build"
+    fi
+    if [ -f "$ROOT/devstudio/src/devstudio/cli/main.py" ]; then
+        tool_root="$ROOT/devstudio"
+    else
+        echo "[build.sh] devstudio not found, skipping AGENTS.md" >&2
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        py="python"
+    fi
+    if ! command -v "$py" >/dev/null 2>&1; then
+        echo "[build.sh] Python not found, skipping AGENTS.md" >&2
+        return 0
+    fi
+    if [ "${DEVSTUDIO_FORCE:-false}" != true ]; then
+        echo "[build.sh] Syncing devstudio (product ${PRODUCT_NAME})"
+    fi
+    if ! (cd "$ROOT" && PYTHONPATH="$tool_root/src${PYTHONPATH:+:$PYTHONPATH}" "$py" -m devstudio init --sync-product "$PRODUCT_NAME" $force_arg); then
+        if [ "${DEVSTUDIO_FORCE:-false}" = true ]; then
+            echo "[build.sh] AGENTS.md was not generated" >&2
+            exit 1
+        fi
+        echo "[build.sh] devstudio sync incomplete, continuing build" >&2
+        return 0
+    fi
+    if [ "${DEVSTUDIO_FORCE:-false}" = true ]; then
+        echo "[build.sh] AGENTS.md updated, exiting (no build)"
+        exit 0
+    fi
+}
+sync_devstudio_agents
+
 export SRC_DIR
 export ROOT
 export OUT_ROOT
@@ -817,7 +870,7 @@ if [[ $FRAMEWORK_BUILD_FLAG == true || $HARDWARE_BUILD_FLAG == true || $KERNEL_B
 fi
 
 # --build-module <NAME>: map config.mk symbol (without CONFIG_) to its layer.
-# studio passes e.g. APP_TABLET_CALCULATOR; without this, an empty layer set
+# sync_tool passes e.g. APP_TABLET_CALCULATOR; without this, an empty layer set
 # expands to a full build and rebuilds opensbi/uboot.
 if [ -n "$BUILD_MODULE" ] && [ "$_ANY_LAYER" = "false" ]; then
     _bm="${BUILD_MODULE#CONFIG_}"
@@ -937,7 +990,7 @@ echo "Build Level: $BUILD_LEVEL"
 echo "Copy Build Src: $COPY_BUILD_SRC"
 echo "Clean: $CLEAN"
 
-# --copy-build-src: 只拷贝最小源码集到 out/<product>/release-src/，不编译。
+# --copy-build-src: copy only the minimal source set to out/<product>/release-src/, no build.
 if [[ "$COPY_BUILD_SRC" == "true" ]]; then
     echo "Copy-only mode (--copy-build-src): skip build, export minimal source set."
     bash "$ROOT/scripts/release_src.sh" --product-name "$PRODUCT_NAME"
@@ -991,7 +1044,7 @@ if [[ "$PACKAGE_FLAG" == "true" ]]; then
     package
 fi
 
-# (--copy-build-src 已在上方 copy-only 模式处理，此处不执行任何构建步骤。)
+# (--copy-build-src is handled above in copy-only mode; no build steps run here.)
 
 # Release package
 if [[ "$RELEASE_ENABLED" == "true" ]]; then

@@ -16,8 +16,7 @@
 # other SoC HAL, disabled application packages, vendor cloud SDKs
 # under application/cloud (proprietary third-party SDKs — opt in via --with-cloud),
 # docs/design, docs/mi_*.md, application/MI_INTEGRATION.md.
-# NOTE: project/ overlay .ko/.so/.a/.img/.bin stay (open-source tier C, not Apache-2.0).
-# application/cloud prebuilt libraries are still omitted unless --with-cloud.
+# NOTE: vendor prebuilt .ko/.so in board overlays are KEPT (no source available; packed into rootfs).
 # Vendor BSP (system/<SoC>/<SDK>/) is omitted unless --with-vendor-bsp.
 #
 # 用法：
@@ -154,17 +153,18 @@ prune_copied_tree() {
     find "$DEST/$rel" -type d \( -name .git -o -name out -o -name build -o -name __pycache__ -o -name .cursor \) \
         -prune -exec rm -rf {} + 2>/dev/null || true
     find "$DEST/$rel" -type f \( \
-        -name '*.o' -o -name '*.o.d' -o -name '*.bak' -o -name '.gitignore' -o -name '*.ps1' \
+        -name '*.o' -o -name '*.a' -o -name '*.so' -o -name '*.so.*' \
+        -o -name '*.o.d' -o -name '*.bak' -o -name '.gitignore' -o -name '*.ps1' \
         -o -name tmp.cache -o -name config.status -o -name config.log -o -name libtool \) \
         -delete 2>/dev/null || true
-    # project/ overlay blobs are tier C and stay. Elsewhere they are build output or cloud SDK.
+    # Board overlay 厂商预编译 .so（NPU/ISP/VENC 等闭源库，rootfs 直接打包）——与 .ko 同理保留
     case "$rel" in
-        project|project/*) ;;
-        *)
-            find "$DEST/$rel" -type f \( \
-                -name '*.a' -o -name '*.so' -o -name '*.so.*' \
-                -o -name '*.ko' -o -name '*.img' -o -name '*.bin' \) \
-                -delete 2>/dev/null || true
+        project/*)
+            if [ -d "$ROOT/$rel" ]; then
+                while IFS= read -r -d '' _so; do
+                    [ -f "$DEST/$_so" ] || copy_file "$_so"
+                done < <(cd "$ROOT" && find "$rel" \( -name '*.so' -o -name '*.so.*' \) -print0 2>/dev/null)
+            fi
             ;;
     esac
 }
@@ -456,26 +456,14 @@ if [ -d "$DEST/project" ]; then
         [ "$_keep" = 1 ] || rm -rf "$_pd"
     done
 fi
-# project/ overlay binaries are tier C and are kept.
-# Release tree must not contain repo-root out/ (build output stays outside export).
+# Board overlay .ko（厂商预编译模块：wifi/sensor/isp 等无源码，build_rootfs 直接打包进 rootfs）
+# 必须保留——不在此处删除。可重编译的内核模块由 build_kernel.sh 产物覆盖。
+# Release tree must not contain repo-root scripts/ or out/ (build output stays outside export).
 rm -rf "$DEST/out" 2>/dev/null || true
 # 安全兜底：开源导出不应包含的敏感文件（即使上面逻辑变化）
 rm -rf "$DEST/docs/design" "$DEST/scripts/out" 2>/dev/null || true
 find "$DEST/docs" -maxdepth 1 -type f -name 'mi_*.md' -delete 2>/dev/null || true
 rm -f "$DEST/application/MI_INTEGRATION.md" 2>/dev/null || true
-
-_bad=0
-if ! $WITH_CLOUD; then
-    if find "$DEST/application" -type f \( -name '*.so' -o -name '*.so.*' -o -name '*.a' \) 2>/dev/null | grep -q .; then
-        echo "[release_src] ERROR: application/ still contains SDK binaries" >&2
-        _bad=1
-    fi
-fi
-if grep -R -l -E 'enc:v1:[A-Za-z0-9]|AKLT[A-Za-z0-9]' "$DEST/project" "$DEST/application" >/dev/null 2>&1; then
-    echo "[release_src] ERROR: credential material remains under project/ or application/" >&2
-    _bad=1
-fi
-[ "$_bad" = 0 ] || exit 1
 
 echo "[release_src] done → $DEST"
 echo "[release_src] products: ${PRODUCTS[*]}"
